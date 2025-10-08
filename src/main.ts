@@ -6,17 +6,14 @@ import { Transport } from '@nestjs/microservices';
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
 
-  // Enable CORS for HTTP requests
   app.enableCors({
     origin: process.env.CORS_ORIGIN || '*',
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
     credentials: true,
   });
 
-  // Set global prefix for API routes
   app.setGlobalPrefix('api');
 
-  // Enable global validation pipe
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -25,7 +22,6 @@ async function bootstrap() {
     }),
   );
 
-  // Connect as a microservice
   app.connectMicroservice({
     transport: Transport.TCP,
     options: {
@@ -34,7 +30,6 @@ async function bootstrap() {
     },
   });
 
-  // Start both HTTP and microservice
   await app.startAllMicroservices();
   const port = process.env.PORT || 3001;
   await app.listen(port);
