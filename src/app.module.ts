@@ -12,7 +12,7 @@ import { Module } from '@nestjs/common';
            transport: Transport.TCP,
            options: {
              host: 'localhost',
-             port: 3003,
+             port: 3005,
            },
          },
        ]),

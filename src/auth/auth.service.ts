@@ -18,7 +18,7 @@ export class AuthService {
       transport: Transport.TCP,
       options: {
         host: 'localhost',
-        port: 3003,
+        port: 3005,
       },
     });
   }
