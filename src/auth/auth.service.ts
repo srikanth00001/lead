@@ -331,92 +331,91 @@ export class AuthService {
   }
 
   private async sendVerificationEmail(user: any) {
-  const token = uuidv4();
-  await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { 
-    id: user.id, 
-    emailVerificationToken: token,
-    database: user.database 
-  });
+    const token = uuidv4();
+    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { 
+      id: user.id, 
+      emailVerificationToken: token,
+      database: user.database 
+    });
 
-  const verificationUrl = `http://localhost:3001/api/auth/verify-email?token=${token}`;
-  const emailContent = `
-    Dear ${user.firstName} ${user.lastName},
+    const verificationUrl = `http://167.71.236.107:3001//api/auth/verify-email?token=${token}`;
+    const emailContent = `
+      Dear ${user.firstName} ${user.lastName},
 
-    Welcome to our platform! To complete your registration and activate your account, please verify your email address.
+      Welcome to our platform! To complete your registration and activate your account, please verify your email address.
 
-    Please click the following link to verify your email:
-    ${verificationUrl}
+      Please click the following link to verify your email:
+      ${verificationUrl}
 
-    If you did not create an account with us, please ignore this email.
+      If you did not create an account with us, please ignore this email.
 
-    Thank you,
-    Your Team
-  `;
+      Thank you,
+      Your Team
+    `;
 
-  const transporter = nodemailer.createTransport({
-    host: process.env.EMAIL_HOST,
-    port: Number(process.env.EMAIL_PORT),
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS,
+      },
+    });
 
-  try {
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM,
+    const mailOptions = {
+      from: process.env.EMAIL_USER,
       to: user.email,
       subject: 'Verify Your Email Address to Complete Registration',
       text: emailContent,
-    });
-    console.log(`Verification email sent to ${user.email}`);
-  } catch (error) {
-    console.error('Error sending verification email:', error);
-    throw new BadRequestException('Failed to send verification email');
+    };
+
+    try {
+      await transporter.sendMail(mailOptions);
+    } catch (error) {
+      console.error('Error sending verification email:', error);
+      throw new BadRequestException('Failed to send verification email');
+    }
   }
-}
 
-private generateOtp(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
-}
+  private generateOtp(): string {
+    return Math.floor(100000 + Math.random() * 900000).toString();
+  }
 
-private async sendOtpEmail(email: string, otp: string, user: any) {
-  const emailContent = `
-    Dear ${user.firstName} ${user.lastName},
+  private async sendOtpEmail(email: string, otp: string, user: any) {
+    const emailContent = `
+      Dear ${user.firstName} ${user.lastName},
 
-    You have requested to reset your password. Please use the following OTP to proceed:
+      You have requested to reset your password. Please use the following OTP to proceed:
 
-    OTP: ${otp}
+      OTP: ${otp}
 
-    This OTP will expire in 10 minutes. If you did not request a password reset, please ignore this email.
+      This OTP will expire in 10 minutes. If you did not request a password reset, please ignore this email.
 
-    Thank you,
-    Your Team
-  `;
+      Thank you,
+      Your Team
+    `;
 
-  const transporter = nodemailer.createTransport({
-    host: process.env.EMAIL_HOST,
-    port: Number(process.env.EMAIL_PORT),
-    auth: {
-      user: process.env.EMAIL_USER,
-      pass: process.env.EMAIL_PASS,
-    },
-  });
+    const transporter = nodemailer.createTransport({
+      service: 'gmail',
+      auth: {
+        user: process.env.EMAIL_USER,
+        pass: process.env.EMAIL_PASS,
+      },
+    });
 
-  try {
-    await transporter.sendMail({
-      from: process.env.EMAIL_FROM,
+    const mailOptions = {
+      from: process.env.EMAIL_USER,
       to: email,
       subject: 'Password Reset OTP',
       text: emailContent,
-    });
-    console.log(`OTP email sent to ${email}`);
-  } catch (error) {
-    console.error('Error sending OTP email:', error);
-    throw new BadRequestException('Failed to send OTP email');
-  }
-}
+    };
 
+    try {
+      await transporter.sendMail(mailOptions);
+    } catch (error) {
+      console.error('Error sending OTP email:', error);
+      throw new BadRequestException('Failed to send OTP email');
+    }
+  }
 
   private async generateTokens(user: any) {
     const payload = { sub: user.id, email: user.email, role: user.role.name };
