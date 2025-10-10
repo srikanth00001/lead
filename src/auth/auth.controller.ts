@@ -1,10 +1,16 @@
 import { Controller, Post, Body, Get, Query } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { RegisterDto, LoginDto, RefreshTokenDto, ForgotPasswordDto, VerifyOtpDto, ResetPasswordDto } from './dto/auth.dto';
+import { get } from 'http';
 
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
+
+  @Get()
+  testMessage(): string {
+    return this.authService.testMessage();
+  }
 
   @Post('register')
   async register(@Body() userData: RegisterDto) {

@@ -36,6 +36,10 @@ export class AuthService {
     }
   }
 
+   testMessage(): string {
+    return 'Hello World!';
+  }
+
   async register(userData: RegisterDto) {
     const { firstName, lastName, email, password, mobileNumber, address, city, state, country, roleId, domain } = userData;
 
