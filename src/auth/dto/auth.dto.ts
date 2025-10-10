@@ -44,6 +44,10 @@ export class RegisterDto {
   @IsOptional()
   @IsUUID()
   roleId?: string; 
+
+   @IsString()
+  @IsOptional()
+  domain?: string;
 }
 
 export class LoginDto {

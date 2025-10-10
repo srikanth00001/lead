@@ -26,7 +26,7 @@ export class AuthService {
   async sendWithRetry(pattern: any, data: any, retries = 3, delay = 1000) {
     for (let attempt = 1; attempt <= retries; attempt++) {
       try {
-        console.log(`Sending ${pattern.cmd}, attempt ${attempt}, data:`, data);
+        console.log(`Sending ${pattern.cmd}, attempt ${attempt}, data:`, JSON.stringify(data));
         return await this.userServiceClient.send(pattern, data).toPromise();
       } catch (error) {
         console.error(`Attempt ${attempt} failed for ${pattern.cmd}:`, error.message);
@@ -37,27 +37,101 @@ export class AuthService {
   }
 
   async register(userData: RegisterDto) {
-    const { firstName, lastName, email, password, mobileNumber, address, city, state, country, roleId } = userData;
+    const { firstName, lastName, email, password, mobileNumber, address, city, state, country, roleId, domain } = userData;
 
     const existingUser = await this.sendWithRetry({ cmd: 'findUserByEmailOrMobile' }, { email, mobileNumber });
     if (existingUser) {
       throw new ConflictException('Email or mobile number already exists');
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
-
+    let targetDatabase: string;
     let role;
+
+    // Map role IDs to names for consistency
+    const roleIdMap = {
+      '810a2eec-751f-4ec1-a42b-e1a1d00684ce': 'personal',
+      '2bc8ab7d-2387-4c32-8452-bfd78b71991d': 'business',
+    };
+
+    // Determine the target database
     if (roleId) {
-      role = await this.sendWithRetry({ cmd: 'findRoleById' }, roleId);
-      if (!role) {
-        throw new BadRequestException('Invalid role ID');
+      try {
+        role = await this.sendWithRetry({ cmd: 'findRoleById' }, roleId);
+        console.log(`Role retrieved for roleId ${roleId}:`, role);
+        if (!role) {
+          console.warn(`Role with ID ${roleId} not found, using fallback from roleIdMap`);
+          role = { id: roleId, name: roleIdMap[roleId] || 'personal' };
+        }
+      } catch (error) {
+        console.warn(`Initial role check failed for roleId ${roleId}:`, error.message);
+        role = { id: roleId, name: roleIdMap[roleId] || 'personal' }; // Fallback to mapped role name
+      }
+
+      console.log(`Processing role: ${role.name} (ID: ${roleId})`);
+      if (role.name.toLowerCase() === 'personal') {
+        try {
+          targetDatabase = await this.sendWithRetry({ cmd: 'getPersonalDatabase' }, {});
+          console.log(`Assigned personal database: ${targetDatabase}`);
+        } catch (error) {
+          console.error(`Failed to get personal database:`, error.message);
+          throw new BadRequestException(`Failed to determine personal database: ${error.message}`);
+        }
+      } else if (role.name.toLowerCase() === 'business') {
+        if (!domain) {
+          throw new BadRequestException('Domain is required for business users');
+        }
+        try {
+          targetDatabase = await this.sendWithRetry({ cmd: 'getBusinessDatabase' }, { email, domain });
+          console.log(`Assigned business database: ${targetDatabase} for domain ${domain}`);
+        } catch (error) {
+          console.error(`Failed to get business database for ${email} with domain ${domain}:`, error.message);
+          throw new BadRequestException(`Failed to create business database: ${error.message}`);
+        }
+      } else {
+        console.error(`Unsupported role name: ${role.name}`);
+        throw new BadRequestException(`Unsupported role '${role.name}' for database allocation`);
       }
     } else {
-      role = await this.sendWithRetry({ cmd: 'findRoleByName' }, 'customer');
-      if (!role) {
-        throw new BadRequestException('Customer role not found');
+      try {
+        targetDatabase = await this.sendWithRetry({ cmd: 'getPersonalDatabase' }, {});
+        console.log(`Assigned default personal database: ${targetDatabase}`);
+      } catch (error) {
+        console.error(`Failed to get default personal database:`, error.message);
+        throw new BadRequestException(`Failed to determine default database: ${error.message}`);
       }
     }
+
+    // Set database connection
+    try {
+      await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: targetDatabase });
+    } catch (error) {
+      console.error(`Failed to set database connection to ${targetDatabase}:`, error.message);
+      throw new BadRequestException(`Failed to set database connection: ${error.message}`);
+    }
+
+    // Validate or fetch role in the target database
+    if (roleId) {
+      try {
+        role = await this.sendWithRetry({ cmd: 'findRoleById' }, roleId);
+        console.log(`Role validated in target database ${targetDatabase}:`, role);
+        if (!role) {
+          throw new BadRequestException(`Role with ID ${roleId} not found in database ${targetDatabase}`);
+        }
+      } catch (error) {
+        console.warn(`Role ${roleId} not found in ${targetDatabase}, attempting to use role name ${roleIdMap[roleId] || 'personal'}`);
+        role = await this.sendWithRetry({ cmd: 'findRoleByName' }, roleIdMap[roleId] || 'personal');
+        if (!role) {
+          throw new BadRequestException(`Role ${roleIdMap[roleId] || 'personal'} not found in database ${targetDatabase}`);
+        }
+      }
+    } else {
+      role = await this.sendWithRetry({ cmd: 'findRoleByName' }, 'personal');
+      if (!role) {
+        throw new BadRequestException(`Default role 'personal' not found in database ${targetDatabase}`);
+      }
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 10);
 
     const user = {
       firstName,
@@ -70,12 +144,18 @@ export class AuthService {
       state,
       country,
       role,
+      database: targetDatabase,
+      emailVerificationToken: uuidv4(),
     };
 
-    const savedUser = await this.sendWithRetry({ cmd: 'saveUser' }, user);
-    await this.sendVerificationEmail(savedUser);
-
-    return { message: 'Registration successful! Please verify your email to login.' };
+    try {
+      const savedUser = await this.sendWithRetry({ cmd: 'saveUser' }, user);
+      await this.sendVerificationEmail(savedUser);
+      return { message: 'Registration successful! Please verify your email to login.' };
+    } catch (error) {
+      console.error(`Failed to save user in ${targetDatabase}:`, error.message);
+      throw new BadRequestException(`Failed to save user: ${error.message}`);
+    }
   }
 
   async login(email: string, password: string) {
@@ -96,6 +176,8 @@ export class AuthService {
         console.log('User not found for email:', email);
         return { message: 'Invalid credentials', debug: debugInfo };
       }
+
+      await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: user.database });
 
       const isPasswordMatch = await bcrypt.compare(password, user.password);
       debugInfo.passwordMatch = isPasswordMatch;
@@ -122,7 +204,7 @@ export class AuthService {
       }
 
       console.log('Updating lastLogin for user:', email);
-      await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { id: user.id, lastLogin: new Date() });
+      await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { id: user.id, lastLogin: new Date(), database: user.database });
 
       console.log('Generating tokens for user:', email);
       const tokens = await this.generateTokens(user);
@@ -139,14 +221,118 @@ export class AuthService {
       throw new BadRequestException('Invalid verification token');
     }
 
-    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { id: user.id, isEmailVerified: true, emailVerificationToken: null });
+    await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: user.database });
+    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { id: user.id, isEmailVerified: true, emailVerificationToken: null, database: user.database });
 
     return { message: 'Email verified successfully' };
   }
 
+  async refreshToken(refreshToken: string) {
+    try {
+      const payload = await this.jwtService.verifyAsync(refreshToken, {
+        secret: process.env.JWT_REFRESH_SECRET,
+      });
+
+      const user = await this.sendWithRetry({ cmd: 'findUserById' }, payload.sub);
+      if (!user) {
+        throw new UnauthorizedException('Invalid refresh token');
+      }
+
+      await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: user.database });
+      return this.generateTokens(user);
+    } catch (e) {
+      throw new UnauthorizedException('Invalid refresh token');
+    }
+  }
+
+  async forgotPassword(contact: string) {
+    const user = await this.sendWithRetry({ cmd: 'findUserByEmailOrMobile' }, { email: contact, mobileNumber: contact });
+    if (!user) {
+      throw new BadRequestException('User not found');
+    }
+
+    await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: user.database });
+
+    const otp = this.generateOtp();
+    const hash = await bcrypt.hash(otp, 10);
+    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, {
+      id: user.id,
+      resetOtpHash: hash,
+      resetOtpExpires: new Date(Date.now() + 10 * 60 * 1000),
+      database: user.database,
+    });
+
+    await this.sendOtpEmail(user.email, otp, user);
+
+    return { message: 'OTP sent successfully to your registered email' };
+  }
+
+  async verifyOtp(contact: string, otp: string) {
+    const user = await this.sendWithRetry({ cmd: 'findUserByEmailOrMobile' }, { email: contact, mobileNumber: contact });
+    if (!user || !user.resetOtpHash || !user.resetOtpExpires || user.resetOtpExpires < new Date()) {
+      throw new BadRequestException('Invalid or expired OTP');
+    }
+
+    await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: user.database });
+
+    const isMatch = await bcrypt.compare(otp, user.resetOtpHash);
+    if (!isMatch) {
+      throw new BadRequestException('Invalid OTP');
+    }
+
+    const resetToken = uuidv4();
+    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, {
+      id: user.id,
+      resetToken,
+      resetTokenExpires: new Date(Date.now() + 30 * 60 * 1000),
+      resetOtpHash: null,
+      resetOtpExpires: null,
+      database: user.database,
+    });
+
+    return { resetToken };
+  }
+
+  async resetPassword(resetToken: string, newPassword: string, confirmPassword: string) {
+    if (newPassword !== confirmPassword) {
+      throw new BadRequestException('Passwords do not match');
+    }
+
+    const user = await this.sendWithRetry({ cmd: 'findUserByResetToken' }, resetToken);
+    if (!user || !user.resetTokenExpires || user.resetTokenExpires < new Date()) {
+      throw new BadRequestException('Invalid or expired reset token');
+    }
+
+    await this.sendWithRetry({ cmd: 'setDatabaseConnection' }, { database: user.database });
+
+    const hashedPassword = await bcrypt.hash(newPassword, 10);
+    console.log('Resetting password for user:', user.email, 'New password (before hash):', newPassword, 'Hashed password:', hashedPassword);
+    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, {
+      id: user.id,
+      password: hashedPassword,
+      resetToken: null,
+      resetTokenExpires: null,
+      passwordAlreadyHashed: true,
+      database: user.database,
+    });
+
+    return {
+      message: 'Password reset successfully',
+      debug: {
+        email: user.email,
+        newPasswordBeforeHash: newPassword,
+        newPasswordHash: hashedPassword,
+      },
+    };
+  }
+
   private async sendVerificationEmail(user: any) {
     const token = uuidv4();
-    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { id: user.id, emailVerificationToken: token });
+    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, { 
+      id: user.id, 
+      emailVerificationToken: token,
+      database: user.database 
+    });
 
     const verificationUrl = `http://localhost:3001/api/auth/verify-email?token=${token}`;
     const emailContent = `
@@ -184,95 +370,6 @@ export class AuthService {
       console.error('Error sending verification email:', error);
       throw new BadRequestException('Failed to send verification email');
     }
-  }
-
-  async refreshToken(refreshToken: string) {
-    try {
-      const payload = await this.jwtService.verifyAsync(refreshToken, {
-        secret: process.env.JWT_REFRESH_SECRET,
-      });
-
-      const user = await this.sendWithRetry({ cmd: 'findUserById' }, payload.sub);
-      if (!user) {
-        throw new UnauthorizedException('Invalid refresh token');
-      }
-
-      return this.generateTokens(user);
-    } catch (e) {
-      throw new UnauthorizedException('Invalid refresh token');
-    }
-  }
-
-  async forgotPassword(contact: string) {
-    const user = await this.sendWithRetry({ cmd: 'findUserByEmailOrMobile' }, { email: contact, mobileNumber: contact });
-    if (!user) {
-      throw new BadRequestException('User not found');
-    }
-
-    const otp = this.generateOtp();
-    const hash = await bcrypt.hash(otp, 10);
-    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, {
-      id: user.id,
-      resetOtpHash: hash,
-      resetOtpExpires: new Date(Date.now() + 10 * 60 * 1000),
-    });
-
-    await this.sendOtpEmail(user.email, otp, user);
-
-    return { message: 'OTP sent successfully to your registered email' };
-  }
-
-  async verifyOtp(contact: string, otp: string) {
-    const user = await this.sendWithRetry({ cmd: 'findUserByEmailOrMobile' }, { email: contact, mobileNumber: contact });
-    if (!user || !user.resetOtpHash || !user.resetOtpExpires || user.resetOtpExpires < new Date()) {
-      throw new BadRequestException('Invalid or expired OTP');
-    }
-
-    const isMatch = await bcrypt.compare(otp, user.resetOtpHash);
-    if (!isMatch) {
-      throw new BadRequestException('Invalid OTP');
-    }
-
-    const resetToken = uuidv4();
-    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, {
-      id: user.id,
-      resetToken,
-      resetTokenExpires: new Date(Date.now() + 30 * 60 * 1000),
-      resetOtpHash: null,
-      resetOtpExpires: null,
-    });
-
-    return { resetToken };
-  }
-
-  async resetPassword(resetToken: string, newPassword: string, confirmPassword: string) {
-    if (newPassword !== confirmPassword) {
-      throw new BadRequestException('Passwords do not match');
-    }
-
-    const user = await this.sendWithRetry({ cmd: 'findUserByResetToken' }, resetToken);
-    if (!user || !user.resetTokenExpires || user.resetTokenExpires < new Date()) {
-      throw new BadRequestException('Invalid or expired reset token');
-    }
-
-    const hashedPassword = await bcrypt.hash(newPassword, 10);
-    console.log('Resetting password for user:', user.email, 'New password (before hash):', newPassword, 'Hashed password:', hashedPassword);
-    await this.sendWithRetry({ cmd: 'updateUserByMicroservice' }, {
-      id: user.id,
-      password: hashedPassword,
-      resetToken: null,
-      resetTokenExpires: null,
-      passwordAlreadyHashed: true,
-    });
-
-    return {
-      message: 'Password reset successfully',
-      debug: {
-        email: user.email,
-        newPasswordBeforeHash: newPassword,
-        newPasswordHash: hashedPassword,
-      },
-    };
   }
 
   private generateOtp(): string {
@@ -314,11 +411,6 @@ export class AuthService {
       console.error('Error sending OTP email:', error);
       throw new BadRequestException('Failed to send OTP email');
     }
-  }
-
-  private isEmail(contact: string): boolean {
-    const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-    return emailRegex.test(contact);
   }
 
   private async generateTokens(user: any) {
